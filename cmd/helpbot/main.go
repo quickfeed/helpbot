@@ -37,7 +37,7 @@ func main() {
 	}
 	qf, err := helpbot.NewQuickFeed(config.GHToken)
 	if err != nil {
-		log.Error("Failed to init autograder", "error", err)
+		log.Error("Failed to init QuickFeed", "error", err)
 		os.Exit(1)
 	}
 
