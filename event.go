@@ -3,11 +3,11 @@ package helpbot
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/Raytar/helpbot/database"
 	"github.com/Raytar/helpbot/models"
 	"github.com/bwmarrin/discordgo"
-	log "github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
 
@@ -20,7 +20,7 @@ func (bot *HelpBot) initEvents() {
 			sendMsg(s, i.User, "This bot only works in a server.")
 			return
 		}
-		bot.log.Infof("Received interaction: %+v from user: %s", i, user.User.Username)
+		bot.log.Info("Received interaction", "interaction_id", i.ID, "guild_id", i.GuildID, "user_id", user.User.ID)
 		if i.Type != discordgo.InteractionApplicationCommand {
 			return
 		}
@@ -37,7 +37,7 @@ func (bot *HelpBot) initEvents() {
 }
 
 func (bot *HelpBot) discordServerUpdate(s *discordgo.Session, e *discordgo.GuildUpdate) {
-	bot.log.Infof("Server updated: %s", e.Name)
+	bot.log.Info("Server updated", "guild_name", e.Name, "guild_id", e.ID)
 }
 
 var (
@@ -47,7 +47,7 @@ var (
 )
 
 func (bot *HelpBot) discordServerJoin(s *discordgo.Session, e *discordgo.GuildCreate) {
-	bot.log.Infof("Joined server: %s, id: %s, channel: %s", e.Name, e.ID, e.SystemChannelID)
+	bot.log.Info("Joined server", "guild_name", e.Name, "guild_id", e.ID, "channel_id", e.SystemChannelID)
 
 	// Check if the server has been registered with a course
 	// If not, send a message to the server owner to let them know
@@ -56,7 +56,7 @@ func (bot *HelpBot) discordServerJoin(s *discordgo.Session, e *discordgo.GuildCr
 
 	_, err := bot.db.GetCourse(&models.Course{GuildID: e.ID})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		bot.log.Errorf("Failed to get course: %s", err)
+		bot.log.Error("Failed to get course", "error", err)
 		//bot.client.ChannelMessageSend(e.SystemChannelID, "This server has not been configured with a course. Please contact the server owner to configure this server for a course.")
 
 		choices := courseChoices(bot.db)
@@ -79,11 +79,11 @@ func (bot *HelpBot) discordServerJoin(s *discordgo.Session, e *discordgo.GuildCr
 				},
 			},
 		}); err != nil {
-			bot.log.Errorf("Failed to create command: %s", err)
+			bot.log.Error("Failed to create command", "error", err)
 		}
 		return
 	} else if err != nil {
-		bot.log.Errorf("Failed to get course: %s", err)
+		bot.log.Error("Failed to get course", "error", err)
 		// TODO: Send a message to the server owner to let them know that the bot failed to get the course
 		return
 	}
@@ -101,7 +101,7 @@ func (bot *HelpBot) discordMessageCreate(s *discordgo.Session, m *discordgo.Inte
 
 	gm := getMember(s, m)
 	if gm == nil {
-		bot.log.Infoln("messageCreate: Failed to get guild member:")
+		bot.log.Info("messageCreate: Failed to get guild member:")
 		return
 	}
 
@@ -131,17 +131,17 @@ func (bot *HelpBot) initServer(s *discordgo.Session, guildID string) error {
 	commands := GetCommands(course)
 	// Register slash commands. If a command already exists, it will be updated.
 	for _, cmd := range commands {
-		log.Info("Registering command: ", cmd.Name, " in server with id: ", guildID)
+		bot.log.Info("Registering command", "command", cmd.Name, "guild_id", guildID)
 		_, err := bot.client.ApplicationCommandCreate(bot.cfg.AppID, guildID, cmd)
 		if err != nil {
-			log.Errorln("Failed to create global command:", cmd.Name, err)
+			bot.log.Error("Failed to create global command", "command", cmd.Name, "guild_id", guildID, "error", err)
 		}
 	}
 
 	// Get all roles in the server.
 	roles, err := bot.client.GuildRoles(guildID)
 	if err != nil {
-		log.Errorln("Failed to get roles:", err)
+		bot.log.Error("Failed to get roles", "error", err)
 	}
 
 	// Create a map of role name to role ID.
@@ -149,7 +149,7 @@ func (bot *HelpBot) initServer(s *discordgo.Session, guildID string) error {
 	for _, role := range roles {
 		if role.Name == RoleStudent || role.Name == RoleAssistant {
 			// Student or Teaching Assistant role already exists.
-			log.Info("Role already exists: ", role.Name, " with id: ", role.ID)
+			bot.log.Info("Role already exists", "role", role.Name, "role_id", role.ID, "guild_id", guildID)
 			roleMap[role.Name] = role.ID
 			// Skip creating the role.
 		}
@@ -169,14 +169,14 @@ func (bot *HelpBot) initServer(s *discordgo.Session, guildID string) error {
 			permission = &permAssistant
 		}
 
-		log.Info("Creating role: ", roleName, " in server with id: ", guildID)
+		bot.log.Info("Creating role", "role", roleName, "guild_id", guildID)
 		role, err := bot.client.GuildRoleCreate(guildID, &discordgo.RoleParams{
 			Name:        roleName,
 			Hoist:       &Hoist,
 			Permissions: permission,
 		})
 		if err != nil {
-			log.Errorln("Failed to create role:", err)
+			bot.log.Error("Failed to create role", "error", err)
 		}
 		roleMap[roleName] = role.ID
 	}
@@ -202,17 +202,17 @@ func (bot *HelpBot) createChannel(s *discordgo.Session, guildID, name string, ro
 		},
 	})
 	if err != nil {
-		bot.log.Errorln("Failed to create channel:", err)
+		bot.log.Error("Failed to create channel", "error", err)
 		return err
 	}
-	bot.log.Infof("Created channel: %s", channel.Name)
+	bot.log.Info("Created channel", "channel", channel.Name, "channel_id", channel.ID, "guild_id", guildID)
 	return nil
 }
 
 func courseChoices(db *database.Database) (choices []*discordgo.ApplicationCommandOptionChoice) {
 	courses, err := db.GetCourses()
 	if err != nil {
-		log.Errorln("Failed to get courses:", err)
+		slog.Error("Failed to get courses", "error", err)
 	}
 
 	for _, course := range courses {

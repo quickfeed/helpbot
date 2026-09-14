@@ -5,41 +5,40 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/Raytar/helpbot"
-	"github.com/sirupsen/logrus"
 )
 
 const (
 	botName = "helpbot"
 )
 
-var log = &logrus.Logger{
-	Out:       os.Stderr,
-	Formatter: new(logrus.TextFormatter),
-	Hooks:     make(logrus.LevelHooks),
-	Level:     logrus.InfoLevel,
-}
+var log = slog.New(slog.NewTextHandler(os.Stderr, nil)).With("service", botName)
 
 func main() {
+	slog.SetDefault(log)
 	var cfgFile string
 	flag.StringVar(&cfgFile, "config", "config.json", "Path to configuration file")
 	flag.Parse()
 
 	config, err := loadConfig(cfgFile)
 	if err != nil {
-		log.Fatalf("Failed to load config: %v", err)
+		log.Error("Failed to load config", "error", err)
+		os.Exit(1)
 	}
 
 	if config.GHToken == "" {
-		log.Fatalln("QUICKFEED_AUTH_TOKEN is not set")
+		log.Error("QUICKFEED_AUTH_TOKEN is not set")
+		os.Exit(1)
 	}
 	qf, err := helpbot.NewQuickFeed(config.GHToken)
 	if err != nil {
-		log.Fatalln("Failed to init autograder:", err)
+		log.Error("Failed to init autograder", "error", err)
+		os.Exit(1)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -47,11 +46,12 @@ func main() {
 
 	bot, err := helpbot.New(*config, log, qf)
 	if err != nil {
-		log.Fatalf("Failed to initialize bot: %v with config %v", err, config)
+		log.Error("Failed to initialize bot", "error", err)
+		os.Exit(1)
 	}
 	err = bot.Connect(ctx)
 	if err != nil {
-		log.Errorf("Failed to connect: %v", err)
+		log.Error("Failed to connect", "error", err)
 		return
 	}
 
@@ -62,7 +62,7 @@ func main() {
 	// cleanup
 	log.Info("Shutting down bot...")
 	if err := bot.Disconnect(); err != nil {
-		log.Errorln("Failed to disconnect bot:", err)
+		log.Error("Failed to disconnect bot", "error", err)
 	} else {
 		log.Info("Bot disconnected successfully.")
 	}

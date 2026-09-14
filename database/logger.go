@@ -5,35 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
-	"path/filepath"
-	"runtime"
-	"strings"
 	"time"
 
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
 
-func Zap() (*zap.Logger, error) {
-	cfg := zap.NewDevelopmentConfig()
-	// add colorization
-	cfg.EncoderConfig.EncodeLevel = zapcore.CapitalColorLevelEncoder
-	// we only want stack trace enabled for panic level and above
-	return cfg.Build(zap.AddStacktrace(zapcore.PanicLevel))
-}
-
-// NewGORMLogger returns a zap-based logger for GORM. A logger instance is only returned
+// NewGORMLogger returns a slog-based logger for GORM. A logger instance is only returned
 // if the LOGDB environment variable is set to a specific level. This logger is not
 // recommended for production due to the high volume of SQL queries being performed and
 // the associated noise in the logs; it is mainly useful for debugging database issues.
 // If LOGDB is not set, the discard logger is returned.
-func NewGORMLogger(zapLogger *zap.Logger) gormlogger.Interface {
+func NewGORMLogger(logger *slog.Logger) gormlogger.Interface {
 	var level gormlogger.LogLevel
 	switch os.Getenv("LOGDB") {
-	case "":
+	default:
 		return gormlogger.Discard
 	case "1":
 		level = gormlogger.Silent
@@ -44,18 +32,20 @@ func NewGORMLogger(zapLogger *zap.Logger) gormlogger.Interface {
 	case "4":
 		level = gormlogger.Info
 	}
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return Logger{
-		ZapLogger:                 zapLogger,
+		SlogLogger:                logger.With("logger", "gorm"),
 		LogLevel:                  level,
 		SlowThreshold:             100 * time.Millisecond,
 		IgnoreRecordNotFoundError: false,
 	}
 }
 
-// Logger is an adaption of gorm.Logger that uses the zap logger.
-// The logger is based on code from moul.io/zapgorm2.
+// Logger adapts slog to the GORM logging interface.
 type Logger struct {
-	ZapLogger                 *zap.Logger
+	SlogLogger                *slog.Logger
 	LogLevel                  gormlogger.LogLevel
 	SlowThreshold             time.Duration
 	IgnoreRecordNotFoundError bool
@@ -63,70 +53,67 @@ type Logger struct {
 
 func (l Logger) LogMode(level gormlogger.LogLevel) gormlogger.Interface {
 	return Logger{
-		ZapLogger:                 l.ZapLogger,
+		SlogLogger:                l.SlogLogger,
 		SlowThreshold:             l.SlowThreshold,
 		LogLevel:                  level,
 		IgnoreRecordNotFoundError: l.IgnoreRecordNotFoundError,
 	}
 }
 
-func (l Logger) Info(_ context.Context, str string, args ...interface{}) {
+func (l Logger) Info(ctx context.Context, str string, args ...interface{}) {
 	if l.LogLevel < gormlogger.Info {
 		return
 	}
-	l.logger().Sugar().Debugf(str, args...)
+	l.logger().InfoContext(ctx, fmt.Sprintf(str, args...))
 }
 
-func (l Logger) Warn(_ context.Context, str string, args ...interface{}) {
+func (l Logger) Warn(ctx context.Context, str string, args ...interface{}) {
 	if l.LogLevel < gormlogger.Warn {
 		return
 	}
-	l.logger().Sugar().Warnf(str, args...)
+	l.logger().WarnContext(ctx, fmt.Sprintf(str, args...))
 }
 
-func (l Logger) Error(_ context.Context, str string, args ...interface{}) {
+func (l Logger) Error(ctx context.Context, str string, args ...interface{}) {
 	if l.LogLevel < gormlogger.Error {
 		return
 	}
-	l.logger().Sugar().Errorf(str, args...)
+	l.logger().ErrorContext(ctx, fmt.Sprintf(str, args...))
 }
 
-func (l Logger) Trace(_ context.Context, begin time.Time, fc func() (string, int64), err error) {
+func (l Logger) Trace(ctx context.Context, begin time.Time, fc func() (string, int64), err error) {
 	if l.LogLevel <= 0 {
 		return
 	}
 	elapsed := time.Since(begin)
+	var level slog.Level
 	switch {
 	case err != nil && l.LogLevel >= gormlogger.Error && (!l.IgnoreRecordNotFoundError || !errors.Is(err, gorm.ErrRecordNotFound)):
-		sql, rows := fc()
-		l.logger().Error("trace", zap.Error(err), zap.Duration("elapsed", elapsed), zap.Int64("rows", rows), zap.String("sql", sql))
+		level = slog.LevelError
 	case l.SlowThreshold != 0 && elapsed > l.SlowThreshold && l.LogLevel >= gormlogger.Warn:
-		sql, rows := fc()
-		l.logger().Warn("trace", zap.Duration("elapsed", elapsed), zap.Int64("rows", rows), zap.String("sql", sql))
+		level = slog.LevelWarn
 	case l.LogLevel >= gormlogger.Info:
-		sql, rows := fc()
-		l.logger().Debug("trace", zap.Duration("elapsed", elapsed), zap.Int64("rows", rows), zap.String("sql", sql))
+		level = slog.LevelInfo
+	default:
+		return
 	}
+	logger := l.logger()
+	if !logger.Enabled(ctx, level) {
+		return
+	}
+	sql, rows := fc()
+	attrs := []slog.Attr{slog.Duration("elapsed", elapsed), slog.Int64("rows", rows), slog.String("sql", sql)}
+	if level == slog.LevelError {
+		attrs = append(attrs, slog.Any("error", err))
+	}
+	logger.LogAttrs(ctx, level, "trace", attrs...)
 }
 
-var (
-	gormPackage      = filepath.Join("gorm.io", "gorm")
-	quickfeedPackage = filepath.Join("github.com", "quickfeed", "quickfeed", "log")
-)
-
-func (l Logger) logger() *zap.Logger {
-	for i := 2; i < 15; i++ {
-		_, file, _, ok := runtime.Caller(i)
-		switch {
-		case !ok:
-		case strings.HasSuffix(file, "_test.go"):
-		case strings.Contains(file, gormPackage):
-		case strings.Contains(file, quickfeedPackage):
-		default:
-			return l.ZapLogger.WithOptions(zap.AddCallerSkip(i))
-		}
+func (l Logger) logger() *slog.Logger {
+	if l.SlogLogger == nil {
+		return slog.Default()
 	}
-	return l.ZapLogger
+	return l.SlogLogger
 }
 
 // IndentJson returns a JSON formatted string

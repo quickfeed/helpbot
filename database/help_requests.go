@@ -29,7 +29,7 @@ func (db *Database) GetWaitingRequests(guildID string, num int) (requests []*mod
 	}
 	err = query.Find(&requests).Error
 	if err != nil {
-		db.log.Errorln("Failed to get waiting requests from DB:", err)
+		db.log.Error("Failed to get waiting requests from DB", "error", err)
 	}
 	return
 }
@@ -44,7 +44,7 @@ func (db *Database) CancelHelpRequest(guildID, studentID string) error {
 	} else if err != nil {
 		return fmt.Errorf("an unknown error occurred when attempting to cancel your help request")
 	}
-	db.log.Infoln("Canceled help request for", studentID)
+	db.log.Info("Canceled help request", "student_id", studentID)
 	return nil
 }
 
@@ -52,7 +52,7 @@ func (db *Database) CreateHelpRequest(request *models.HelpRequest) error {
 	// Check if the user already has a help request
 	var exists int64
 	if err := db.conn.Model(&models.HelpRequest{}).Where("student_user_id = ? AND guild_id = ? AND done = ?", request.StudentUserID, request.GuildID, false).Count(&exists).Error; err != nil {
-		db.log.Errorln("Failed to check if user has existing help request:", err)
+		db.log.Error("Failed to check if user has existing help request", "error", err)
 		return err
 	}
 
@@ -61,7 +61,7 @@ func (db *Database) CreateHelpRequest(request *models.HelpRequest) error {
 	}
 
 	if err := db.conn.Create(request).Error; err != nil {
-		db.log.Errorln("Failed to create help request:", err)
+		db.log.Error("Failed to create help request", "error", err)
 		return err
 	}
 	return nil
@@ -69,7 +69,7 @@ func (db *Database) CreateHelpRequest(request *models.HelpRequest) error {
 
 func (db *Database) GetHelpRequest(request *models.HelpRequest) (r *models.HelpRequest, err error) {
 	if err := db.conn.Model(request).Where("student_user_id = ? AND guild_id = ?", request.StudentUserID, request.GuildID).First(&request).Error; err != nil {
-		db.log.Errorln("Failed to get help request from DB:", err)
+		db.log.Error("Failed to get help request from DB", "error", err)
 		return nil, err
 	}
 	return request, nil
@@ -105,7 +105,7 @@ func (db *Database) AssignNextRequest(assistantID, guildID string) (*models.Help
 	err := db.conn.Transaction(func(tx *gorm.DB) error {
 		assistant := &models.Assistant{UserID: assistantID, GuildID: guildID}
 		if err := tx.Model(assistant).Where("user_id = ? AND guild_id = ?", assistant.UserID, assistant.GuildID).FirstOrCreate(assistant).Error; err != nil {
-			db.log.Errorln("Failed to get assistant from DB:", err)
+			db.log.Error("Failed to get assistant from DB", "error", err)
 			return err
 		}
 
@@ -113,7 +113,7 @@ func (db *Database) AssignNextRequest(assistantID, guildID string) (*models.Help
 		// Get the oldest waiting request
 		err := tx.Where("done = ? AND guild_id = ?", false, guildID).Order("created_at asc").Limit(1).Find(&requests).Error
 		if err != nil {
-			db.log.Errorln("Failed to get waiting requests from DB:", err)
+			db.log.Error("Failed to get waiting requests from DB", "error", err)
 			return err
 		}
 
@@ -141,12 +141,12 @@ func (db *Database) AssignNextRequest(assistantID, guildID string) (*models.Help
 			"reason":            "assistantNext",
 		}).Error
 		if err != nil {
-			db.log.Errorln("Failed to update help request:", err)
+			db.log.Error("Failed to update help request", "error", err)
 			return fmt.Errorf("an error occurred while fetching the next request")
 		}
 
 		if err := tx.Model(assistant).Update("last_request", time.Now()).Error; err != nil {
-			db.log.Errorln("Failed to update assistant:", err)
+			db.log.Error("Failed to update assistant", "error", err)
 			return err
 		}
 		req = request

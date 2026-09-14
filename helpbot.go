@@ -3,13 +3,13 @@ package helpbot
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"connectrpc.com/connect"
 	"github.com/Raytar/helpbot/database"
 	"github.com/Raytar/helpbot/models"
 	"github.com/bwmarrin/discordgo"
 	qfpb "github.com/quickfeed/quickfeed/qf"
-	"github.com/sirupsen/logrus"
 )
 
 type Config struct {
@@ -25,7 +25,7 @@ type HelpBot struct {
 	client  *discordgo.Session
 	db      *database.Database
 	qf      *QuickFeed
-	log     *logrus.Logger
+	log     *slog.Logger
 	courses []*qfpb.Course
 
 	// role mappings
@@ -192,7 +192,10 @@ var (
 	permAdmin int64 = discordgo.PermissionManageGuild
 )
 
-func New(cfg Config, log *logrus.Logger, qf *QuickFeed) (bot *HelpBot, err error) {
+func New(cfg Config, log *slog.Logger, qf *QuickFeed) (bot *HelpBot, err error) {
+	if log == nil {
+		log = slog.Default()
+	}
 	bot = &HelpBot{cfg: cfg, log: log, qf: qf, roles: make(map[string]map[string]string)}
 
 	if bot.client, err = discordgo.New("Bot " + cfg.Token); err != nil {
@@ -215,7 +218,7 @@ func New(cfg Config, log *logrus.Logger, qf *QuickFeed) (bot *HelpBot, err error
 
 	bot.client.AddHandler(func(s *discordgo.Session, h *discordgo.Ready) {
 		if err := s.UpdateGameStatus(0, "Type '/' in chat to see available commands"); err != nil {
-			log.Errorln("Failed to update status:", err)
+			log.Error("Failed to update status", "error", err)
 		}
 	})
 
