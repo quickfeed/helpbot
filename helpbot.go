@@ -206,7 +206,7 @@ func New(cfg Config, log *slog.Logger, qf *QuickFeed) (bot *HelpBot, err error) 
 		return nil, err
 	}
 
-	if courses, err := bot.qf.qf.GetCourses(context.Background(), &connect.Request[qfpb.Void]{}); err != nil {
+	if courses, err := bot.qf.client.GetCourses(context.Background(), &connect.Request[qfpb.Void]{}); err != nil {
 		return nil, err
 	} else {
 		// Update the list of courses in the database

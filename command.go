@@ -280,7 +280,7 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	req := &qfpb.EnrollmentRequest{
 		FetchMode: &qfpb.EnrollmentRequest_CourseID{CourseID: uint64(course.CourseID)},
 	}
-	enrollments, err := bot.qf.qf.GetEnrollments(ctx, connect.NewRequest(req))
+	enrollments, err := bot.qf.client.GetEnrollments(ctx, connect.NewRequest(req))
 	if err != nil {
 		bot.log.Error("Failed to get info from QuickFeed", "error", err)
 		replyMsg(bot.client, m, "Failed to communicate with QuickFeed")

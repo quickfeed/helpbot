@@ -10,18 +10,18 @@ import (
 )
 
 type QuickFeed struct {
-	qf qfconnect.QuickFeedServiceClient
+	client qfconnect.QuickFeedServiceClient
 }
 
 func NewQuickFeed(authToken string) (*QuickFeed, error) {
-	client := http.Client{
+	httpClient := http.Client{
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		},
 	}
-	qf := qfconnect.NewQuickFeedServiceClient(&client, "https://uis.itest.run", connect.WithInterceptors(tokenAuthClientInterceptor(authToken)))
+	client := qfconnect.NewQuickFeedServiceClient(&httpClient, "https://uis.itest.run", connect.WithInterceptors(tokenAuthClientInterceptor(authToken)))
 	return &QuickFeed{
-		qf: qf,
+		client: client,
 	}, nil
 }
 
