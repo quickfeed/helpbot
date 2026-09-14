@@ -93,57 +93,58 @@ func (db *Database) GetQueuePosition(guildID, userID string) (int, error) {
 	return position, nil
 }
 
+// AssignNextRequest assigns the oldest waiting request. If the queue is empty,
+// it marks the assistant as waiting and returns nil, nil.
 func (db *Database) AssignNextRequest(assistantID, guildID string) (*models.HelpRequest, error) {
 	var req *models.HelpRequest
 	err := db.conn.Transaction(func(tx *gorm.DB) error {
 		assistant := &models.Assistant{UserID: assistantID, GuildID: guildID}
-		if err := tx.Model(assistant).Where("user_id = ? AND guild_id = ?", assistant.UserID, assistant.GuildID).FirstOrCreate(assistant).Error; err != nil {
+		if err := tx.Where("user_id = ? AND guild_id = ?", assistantID, guildID).FirstOrCreate(assistant).Error; err != nil {
 			db.log.Error("Failed to get assistant from DB", "error", err)
 			return err
 		}
 
-		var requests []*models.HelpRequest
-		// Get the oldest waiting request
-		err := tx.Where("done = ? AND guild_id = ?", false, guildID).Order("created_at asc, id asc").Limit(1).Find(&requests).Error
+		var request models.HelpRequest
+		err := tx.Where("done = ? AND guild_id = ?", false, guildID).
+			Order("created_at asc, id asc").Take(&request).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// Returning nil commits the waiting state instead of rolling it back.
+			if err := tx.Model(assistant).Update("waiting", true).Error; err != nil {
+				db.log.Error("Failed to mark assistant as waiting", "error", err)
+				return err
+			}
+			return nil
+		}
 		if err != nil {
-			db.log.Error("Failed to get waiting requests from DB", "error", err)
+			db.log.Error("Failed to get waiting request from DB", "error", err)
 			return err
 		}
 
-		if err == gorm.ErrRecordNotFound {
-			assistant.Waiting = true
-			err := tx.Model(&models.Assistant{}).Save(&assistant).Error
-			if err != nil {
-				return fmt.Errorf("there are no more requests in the queue, but due to an error, you won't receive a notification when the next one arrives")
-			}
-		} else if err != nil {
-			return fmt.Errorf("an error occurred while fetching the next request")
-		}
-
-		if len(requests) == 0 {
-			return fmt.Errorf("there are no more requests in the queue")
-		}
-
-		request := requests[0]
-		request.Assistant = *assistant
-		request.Assistant.LastRequest = time.Now()
-		err = tx.Model(&models.HelpRequest{}).Where("id = ?", request.ID).Updates(map[string]interface{}{
+		now := time.Now()
+		// Updating the loaded models also keeps the returned state in sync.
+		if err := tx.Model(&request).Updates(map[string]any{
 			"assistant_user_id": assistantID,
 			"done":              true,
-			"done_at":           time.Now(),
+			"done_at":           now,
 			"reason":            "assistantNext",
-		}).Error
-		if err != nil {
+		}).Error; err != nil {
 			db.log.Error("Failed to update help request", "error", err)
-			return fmt.Errorf("an error occurred while fetching the next request")
+			return fmt.Errorf("failed to assign next request: %w", err)
 		}
 
-		if err := tx.Model(assistant).Update("last_request", time.Now()).Error; err != nil {
+		if err := tx.Model(assistant).Updates(map[string]any{
+			"last_request": now,
+			"waiting":      false,
+		}).Error; err != nil {
 			db.log.Error("Failed to update assistant", "error", err)
 			return err
 		}
-		req = request
+		request.Assistant = *assistant
+		req = &request
 		return nil
 	})
-	return req, err
+	if err != nil {
+		return nil, err
+	}
+	return req, nil
 }
