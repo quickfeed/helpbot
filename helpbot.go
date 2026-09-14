@@ -13,11 +13,11 @@ import (
 )
 
 type Config struct {
-	Token     string `json:"token"`
-	DBPath    string `json:"database"`
-	AppID     string `json:"app_id"`
-	GHToken   string `json:"auth_token"`
-	QuickFeed bool   `json:"quickfeed"`
+	Token              string `json:"token"`
+	DBPath             string `json:"database"`
+	AppID              string `json:"app_id"`
+	QuickFeedAuthToken string `json:"auth_token"`
+	QuickFeed          bool   `json:"quickfeed"`
 }
 
 type HelpBot struct {

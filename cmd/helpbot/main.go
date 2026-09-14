@@ -31,11 +31,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	if config.GHToken == "" {
+	if config.QuickFeedAuthToken == "" {
 		log.Error("QUICKFEED_AUTH_TOKEN is not set")
 		os.Exit(1)
 	}
-	qf, err := helpbot.NewQuickFeed(config.GHToken)
+	qf, err := helpbot.NewQuickFeed(config.QuickFeedAuthToken)
 	if err != nil {
 		log.Error("Failed to init QuickFeed", "error", err)
 		os.Exit(1)
