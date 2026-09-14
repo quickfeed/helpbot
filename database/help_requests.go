@@ -23,7 +23,7 @@ func (db *Database) ClearHelpRequests(assistantID, guildID string) error {
 //	db.GetWaitingRequests(0) // returns all waiting requests
 //	db.GetWaitingRequests(5) // returns the 5 oldest waiting requests
 func (db *Database) GetWaitingRequests(guildID string, num int) (requests []*models.HelpRequest, err error) {
-	query := db.conn.Where("done = ? AND guild_id = ?", false, guildID).Order("created_at asc")
+	query := db.conn.Where("done = ? AND guild_id = ?", false, guildID).Order("created_at asc, id asc")
 	if num > 0 {
 		query = query.Limit(num)
 	}
@@ -75,29 +75,22 @@ func (db *Database) GetHelpRequest(request *models.HelpRequest) (r *models.HelpR
 	return request, nil
 }
 
-func (db *Database) GetQueuePosition(guildID, userID string) (rowNumber int, err error) {
-	rows, err := db.conn.Model(&models.HelpRequest{}).Select("student_user_id").Where("done = ? AND guild_id = ?", false, guildID).Order("created_at asc").Rows()
-	defer rows.Close()
-	if err != nil {
-		return -1, fmt.Errorf("getPosInQueue error: %w", err)
-	}
+// GetQueuePosition returns the user's 1-based position, or 0 if they are not waiting.
+func (db *Database) GetQueuePosition(guildID, userID string) (int, error) {
+	queue := db.conn.Model(&models.HelpRequest{}).
+		Select("student_user_id, ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC) AS position").
+		Where("done = ? AND guild_id = ?", false, guildID)
 
-	found := false
-	for rows.Next() {
-		rowNumber++
-		var studentUserID string
-		if err := rows.Scan(&studentUserID); err != nil {
-			return -1, fmt.Errorf("getPosInQueue error: %w", err)
-		}
-		if studentUserID == userID {
-			found = true
-			break
-		}
+	var position int
+	// Filter by user after ranking the whole guild's queue.
+	err := db.conn.Table("(?) AS queue", queue).
+		Select("COALESCE(MIN(position), 0)").
+		Where("student_user_id = ?", userID).
+		Scan(&position).Error
+	if err != nil {
+		return -1, fmt.Errorf("get queue position: %w", err)
 	}
-	if !found {
-		return 0, nil
-	}
-	return
+	return position, nil
 }
 
 func (db *Database) AssignNextRequest(assistantID, guildID string) (*models.HelpRequest, error) {
@@ -111,7 +104,7 @@ func (db *Database) AssignNextRequest(assistantID, guildID string) (*models.Help
 
 		var requests []*models.HelpRequest
 		// Get the oldest waiting request
-		err := tx.Where("done = ? AND guild_id = ?", false, guildID).Order("created_at asc").Limit(1).Find(&requests).Error
+		err := tx.Where("done = ? AND guild_id = ?", false, guildID).Order("created_at asc, id asc").Limit(1).Find(&requests).Error
 		if err != nil {
 			db.log.Error("Failed to get waiting requests from DB", "error", err)
 			return err
