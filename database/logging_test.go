@@ -12,11 +12,7 @@ import (
 func TestStructuredLogging(t *testing.T) {
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil)).With("service", "test")
-	db, err := OpenDatabase(":memory:", logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := setupTestDatabase(t, logger)
 	if _, err := db.GetCourse(&models.Course{GuildID: "missing"}); err == nil {
 		t.Fatal("expected missing course error")
 	}

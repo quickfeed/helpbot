@@ -9,11 +9,7 @@ import (
 )
 
 func TestQueuePositionOrdering(t *testing.T) {
-	db, err := OpenDatabase(":memory:", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := setupTestDatabase(t, nil)
 
 	now := time.Now().UTC()
 	requests := []models.HelpRequest{
@@ -75,4 +71,40 @@ func TestQueuePositionOrdering(t *testing.T) {
 	if pos, err := db.GetQueuePosition("course", "first"); err == nil || pos != -1 {
 		t.Fatalf("closed database returned %d, %v; want -1 and error", pos, err)
 	}
+}
+
+func TestCreateAndRetrieveHelpRequests(t *testing.T) {
+	db := setupTestDatabase(t, nil)
+
+	db.CreateHelpRequest(&models.HelpRequest{StudentUserID: "1", GuildID: "1", Student: models.Student{}, Done: true})
+	req := &models.HelpRequest{StudentUserID: "1", GuildID: "1"}
+	got, err := db.GetHelpRequest(req)
+	if err != nil {
+		t.Fatalf("GetHelpRequest failed: %v", err)
+	}
+	if got.StudentUserID != "1" || got.GuildID != "1" || got.Done != true {
+		t.Errorf("GetHelpRequest returned wrong data: got %+v, want %+v", got, req)
+	}
+}
+
+func TestGetPosInQueue(t *testing.T) {
+	db := setupTestDatabase(t, nil)
+	db.CreateHelpRequest(&models.HelpRequest{StudentUserID: "1", GuildID: "1", Student: models.Student{}})
+	db.CreateHelpRequest(&models.HelpRequest{StudentUserID: "2", GuildID: "1", Student: models.Student{}})
+	db.CreateHelpRequest(&models.HelpRequest{StudentUserID: "3", GuildID: "1", Student: models.Student{}, Done: true})
+	db.CreateHelpRequest(&models.HelpRequest{StudentUserID: "4", GuildID: "1", Student: models.Student{}})
+
+	check := func(studentID, guildID string, want int) {
+		if pos, err := db.GetQueuePosition(guildID, studentID); err != nil {
+			t.Errorf("getPosInQueue(%s, %s): %v", studentID, guildID, err)
+		} else if pos != want {
+			t.Errorf("getPosInQueue(%s, %s): got %d, want %d", studentID, guildID, pos, want)
+		}
+	}
+
+	// Check positions in the queue
+	check("1", "1", 1)
+	check("2", "1", 2)
+	check("3", "1", 0)
+	check("4", "1", 3)
 }
