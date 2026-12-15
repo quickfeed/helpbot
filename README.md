@@ -16,7 +16,7 @@ Members register with their GitHub username, which is looked up in the course's 
 
 ### Requirements
 
-- Go 1.25 or newer and a C compiler for the SQLite driver, or Docker with Compose.
+- Go 1.26 or newer and a C compiler for the SQLite driver, or Docker with Compose.
 - A Discord application with a bot token and application ID.
 - A QuickFeed authorization token accepted by the QuickFeed server, with access to
   the courses and enrollments the bot needs.
