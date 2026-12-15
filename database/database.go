@@ -23,14 +23,19 @@ func OpenDatabase(path string, logger *slog.Logger) (*Database, error) {
 		SkipDefaultTransaction: false,
 	})
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-	db.AutoMigrate(
+	if err := db.AutoMigrate(
 		&models.Student{},
 		&models.Assistant{},
 		&models.HelpRequest{},
 		&models.Course{},
-	)
+	); err != nil {
+		if conn, connErr := db.DB(); connErr == nil {
+			_ = conn.Close()
+		}
+		return nil, err
+	}
 	return &Database{db, logger}, nil
 }
 

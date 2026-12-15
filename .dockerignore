@@ -1,0 +1,7 @@
+.git
+config.json
+.helpbotrc*
+*.db
+*.db-*
+helpbot
+testdata

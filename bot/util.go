@@ -51,3 +51,21 @@ func getMentionAndNick(gm *discordgo.Member) string {
 	}
 	return fmt.Sprintf("%s (%s)", gm.Mention(), name)
 }
+
+// deferReply acknowledges a slow command before Discord's response deadline.
+func deferReply(s *discordgo.Session, m *discordgo.InteractionCreate) bool {
+	if err := s.InteractionRespond(m.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral},
+	}); err != nil {
+		slog.Error("Failed to acknowledge interaction", "error", err)
+		return false
+	}
+	return true
+}
+
+func editReply(s *discordgo.Session, m *discordgo.InteractionCreate, msg string) {
+	if _, err := s.InteractionResponseEdit(m.Interaction, &discordgo.WebhookEdit{Content: &msg}); err != nil {
+		slog.Error("Failed to update interaction response", "error", err)
+	}
+}

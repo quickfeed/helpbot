@@ -6,7 +6,11 @@ import (
 
 // hasRoles filters out messages that don't contain any of the given roles.
 func (bot *HelpBot) hasRoles(guildID string, gm *discordgo.Member, roles ...string) bool {
-	// TODO: Can be accessed concurrently, protect
+	bot.rolesMu.RLock()
+	defer bot.rolesMu.RUnlock()
+	if gm == nil {
+		return false
+	}
 	guildRoles, ok := bot.roles[guildID]
 	if !ok {
 		return false
@@ -35,5 +39,16 @@ func (bot *HelpBot) hasRoles(guildID string, gm *discordgo.Member, roles ...stri
 }
 
 func (bot *HelpBot) GetRole(guildID, roleName string) string {
+	bot.rolesMu.RLock()
+	defer bot.rolesMu.RUnlock()
 	return bot.roles[guildID][roleName]
+}
+
+func (bot *HelpBot) setRoles(guildID string, roles map[string]string) {
+	bot.rolesMu.Lock()
+	defer bot.rolesMu.Unlock()
+	if bot.roles == nil {
+		bot.roles = make(map[string]map[string]string)
+	}
+	bot.roles[guildID] = roles
 }

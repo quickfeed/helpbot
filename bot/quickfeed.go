@@ -2,8 +2,8 @@ package helpbot
 
 import (
 	"context"
-	"crypto/tls"
 	"net/http"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/quickfeed/quickfeed/qf/qfconnect"
@@ -14,15 +14,13 @@ type QuickFeed struct {
 }
 
 func NewQuickFeed(authToken string) (*QuickFeed, error) {
-	httpClient := http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
-	}
-	client := qfconnect.NewQuickFeedServiceClient(&httpClient, "https://uis.itest.run", connect.WithInterceptors(tokenAuthClientInterceptor(authToken)))
-	return &QuickFeed{
-		client: client,
-	}, nil
+	return newQuickFeed(authToken, "https://uis.itest.run"), nil
+}
+
+func newQuickFeed(authToken, endpoint string) *QuickFeed {
+	client := qfconnect.NewQuickFeedServiceClient(&http.Client{Timeout: 10 * time.Second}, endpoint,
+		connect.WithInterceptors(tokenAuthClientInterceptor(authToken)))
+	return &QuickFeed{client: client}
 }
 
 // NewTokenAuthClientInterceptor returns a client interceptor that will add the given token in the Authorization header.

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -10,7 +11,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/Raytar/helpbot"
+	"github.com/Raytar/helpbot/bot"
 )
 
 const (
@@ -21,51 +22,41 @@ var log = slog.New(slog.NewTextHandler(os.Stderr, nil)).With("service", botName)
 
 func main() {
 	slog.SetDefault(log)
+	if err := run(); err != nil {
+		log.Error("Helpbot stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() (err error) {
 	var cfgFile string
 	flag.StringVar(&cfgFile, "config", "config.json", "Path to configuration file")
 	flag.Parse()
-
 	config, err := loadConfig(cfgFile)
 	if err != nil {
-		log.Error("Failed to load config", "error", err)
-		os.Exit(1)
+		return err
 	}
-
 	if config.QuickFeedAuthToken == "" {
-		log.Error("QUICKFEED_AUTH_TOKEN is not set")
-		os.Exit(1)
+		return errors.New("auth_token is missing from the JSON configuration")
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	qf, err := helpbot.NewQuickFeed(config.QuickFeedAuthToken)
 	if err != nil {
-		log.Error("Failed to init QuickFeed", "error", err)
-		os.Exit(1)
+		return err
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	bot, err := helpbot.New(*config, log, qf)
 	if err != nil {
-		log.Error("Failed to initialize bot", "error", err)
-		os.Exit(1)
+		return err
 	}
-	err = bot.Connect(ctx)
-	if err != nil {
-		log.Error("Failed to connect", "error", err)
-		return
-	}
+	defer func() { err = errors.Join(err, bot.Disconnect()) }()
 
-	// run until interrupted
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, syscall.SIGINT, syscall.SIGTERM, os.Interrupt)
-	<-c
-	// cleanup
-	log.Info("Shutting down bot...")
-	if err := bot.Disconnect(); err != nil {
-		log.Error("Failed to disconnect bot", "error", err)
-	} else {
-		log.Info("Bot disconnected successfully.")
+	if err := bot.Connect(ctx); err != nil {
+		return fmt.Errorf("connect to Discord: %w", err)
 	}
+	<-ctx.Done()
+	log.Info("Shutting down bot")
+	return nil
 }
 
 func loadConfig(cfgFile string) (config *helpbot.Config, err error) {

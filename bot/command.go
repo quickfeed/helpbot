@@ -2,7 +2,9 @@ package helpbot
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/Raytar/helpbot/models"
 	"github.com/bwmarrin/discordgo"
 	qfpb "github.com/quickfeed/quickfeed/qf"
+	"gorm.io/gorm"
 )
 
 type command func(m *discordgo.InteractionCreate)
@@ -65,7 +68,7 @@ list <num>:         Lists the next <num> students in the queue.
 next:               Removes and returns the first student from the queue.
 clear:              Clears the queue!
 unregister @mention Unregisters the mentioned user.
-cancel              Cancels your 'waiting' status.
+cancel-waiting      Cancels your 'waiting' status.
 `+"```", true)
 
 func (bot *HelpBot) helpCommand(m *discordgo.InteractionCreate) {
@@ -400,37 +403,62 @@ func (bot *HelpBot) hasRole(f func(*discordgo.InteractionCreate), roles ...strin
 }
 
 func (bot *HelpBot) configureCommand(m *discordgo.InteractionCreate) {
-	if m.Data.Type() != discordgo.InteractionApplicationCommand {
-		bot.log.Error("Received non-application command interaction")
+	if m.GuildID == "" || m.Member == nil || m.Member.Permissions&(discordgo.PermissionManageGuild|discordgo.PermissionAdministrator) == 0 {
+		replyMsg(bot.client, m, "You need Manage Server permission to configure a course.")
 		return
 	}
-
-	data := m.ApplicationCommandData()
-
-	if len(data.Options) == 0 || data.Options[0].Value == nil {
-		replyMsg(bot.client, m, "Please provide a course name")
+	option := commandOptions(m)["course"]
+	if option == nil || option.Type != discordgo.ApplicationCommandOptionString {
+		replyMsg(bot.client, m, "Select a QuickFeed course or provide its numeric ID.")
 		return
 	}
-	course, err := bot.db.GetCourse(&models.Course{Name: data.Options[0].Value.(string)})
+	value, ok := option.Value.(string)
+	courseID, err := strconv.ParseInt(value, 10, 64)
+	if !ok || err != nil || courseID <= 0 {
+		replyMsg(bot.client, m, "Provide a valid numeric QuickFeed course ID.")
+		return
+	}
+	if !deferReply(bot.client, m) {
+		return
+	}
+	reply := func(msg string) { editReply(bot.client, m, msg) }
+	bot.setupMu.Lock()
+	defer bot.setupMu.Unlock()
+	course, err := bot.db.GetCourse(&models.Course{CourseID: courseID})
 	if err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("Failed to get course: %v", err))
+		reply("That QuickFeed course was not found.")
 		return
 	}
-
-	if course.GuildID != "" {
-		replyMsg(bot.client, m, "This course is already configured for another server.")
+	if course.GuildID != "" && course.GuildID != m.GuildID {
+		reply("This course is already configured for another server.")
 		return
 	}
-
+	current, err := bot.db.GetCourse(&models.Course{GuildID: m.GuildID})
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		reply("Failed to check server configuration.")
+		return
+	}
+	if current != nil && current.CourseID != courseID {
+		reply("This server is already configured for another course.")
+		return
+	}
 	course.GuildID = m.GuildID
 	if err := bot.db.UpdateCourse(course); err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("Failed to update course: %v", err))
+		reply("Failed to save server configuration.")
 		return
 	}
+	if err := bot.initServerLocked(bot.client, m.GuildID); err != nil {
+		bot.log.Error("Failed to configure server", "guild_id", m.GuildID, "error", err)
+		reply("Course saved, but server setup failed. Check the bot's permissions and run /configure again.")
+		return
+	}
+	reply(fmt.Sprintf("Server was configured for course %s", course.Name))
+}
 
-	if err = bot.initServer(bot.client, m.GuildID); err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("Failed to configure server: %v", err))
-		return
+func commandOptions(m *discordgo.InteractionCreate) map[string]*discordgo.ApplicationCommandInteractionDataOption {
+	options := make(map[string]*discordgo.ApplicationCommandInteractionDataOption)
+	for _, option := range m.ApplicationCommandData().Options {
+		options[option.Name] = option
 	}
-	replyMsg(bot.client, m, fmt.Sprintf("Server was configured for course %s", course.Name))
+	return options
 }
