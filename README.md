@@ -138,17 +138,15 @@ Discord's command interface.
 | `/cancel-waiting` | Teaching Assistant | Clear your waiting status. |
 | `/list [number:<count>]` | Teaching Assistant | List waiting requests; the handler defaults to 10. |
 | `/clear confirm:true` | Teaching Assistant | Clear the queue. |
+| `/unregister user:<@student>` | Teaching Assistant | Delete the student's registration and queued request, and remove their Student role and nickname. |
 
 ## Current limitations
 
 Some workflows remain incomplete:
 
-- `/unregister` is registered with student permissions but its handler requires the
-  Teaching Assistant role. It acts on the caller, not a mentioned student, and
-  its role-removal implementation is incomplete.
 - `/next` persists assistant waiting status when the queue is empty, but new
   requests do not yet automatically notify or match waiting assistants.
-- Cancellation, assignment delivery, and other queue workflows still need the
+- Assignment delivery and other queue workflows still need the
   correctness improvements identified in the code review.
 
 ## Project layout

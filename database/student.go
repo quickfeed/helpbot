@@ -5,8 +5,12 @@ import (
 	"gorm.io/gorm"
 )
 
-func (db *Database) DeleteStudent(student *models.Student) error {
-	return db.conn.Delete(student).Error
+// DeleteStudent permanently removes the student's registration in the guild.
+// Deleting a student who is not registered is not an error.
+func (db *Database) DeleteStudent(guildID, userID string) error {
+	return db.conn.Unscoped().
+		Where("user_id = ? AND guild_id = ?", userID, guildID).
+		Delete(&models.Student{}).Error
 }
 
 func (db *Database) CreateStudent(student *models.Student) error {

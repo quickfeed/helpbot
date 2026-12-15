@@ -86,15 +86,14 @@ func GetCommands(course *models.Course) []*discordgo.ApplicationCommand {
 		},
 		{
 			Name:                     "unregister",
-			Description:              "Unregister from a course.",
-			DefaultMemberPermissions: &permStudent,
+			Description:              "Unregister a student from this server.",
+			DefaultMemberPermissions: &permAssistant,
 			Options: []*discordgo.ApplicationCommandOption{
 				{
-					Name:        "course",
-					Type:        discordgo.ApplicationCommandOptionString,
-					Description: "the course you want to unregister from.",
+					Name:        "user",
+					Type:        discordgo.ApplicationCommandOptionUser,
+					Description: "the student to unregister.",
 					Required:    true,
-					Choices:     courseChoices,
 				},
 			},
 		},

@@ -71,7 +71,7 @@ length:             Returns the number of students waiting for help.
 list <num>:         Lists the next <num> students in the queue.
 next:               Removes and returns the first student from the queue.
 clear:              Clears the queue!
-unregister @mention Unregisters the mentioned user.
+unregister @user:   Unregisters the mentioned student.
 cancel-waiting      Cancels your 'waiting' status.
 `+"```", true)
 
@@ -362,37 +362,40 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	reply("Authentication was successful! You should now have more access to the server. Type /help to see available commands")
 }
 
+// unregisterCommand lets an assistant remove a student's registration,
+// queued request, Student role and nickname.
 func (bot *HelpBot) unregisterCommand(m *discordgo.InteractionCreate) {
-	if m.Member == nil {
-		replyMsg(bot.client, m, "You must be a member of the server to use this command.")
+	option := commandOptions(m)["user"]
+	if option == nil || option.Type != discordgo.ApplicationCommandOptionUser {
+		replyMsg(bot.client, m, "Mention the student to unregister.")
+		return
+	}
+	userID := option.UserValue(nil).ID
+	studentRole := bot.GetRole(m.GuildID, RoleStudent)
+	if studentRole == "" {
+		replyMsg(bot.client, m, "The Student role is missing. Ask an administrator to run /configure again.")
 		return
 	}
 
-	user := m.Member.User
-
-	// permanent deletion from db
-	err := bot.db.DeleteStudent(&models.Student{UserID: user.ID})
-	if err != nil {
-		replyMsg(bot.client, m, "Failed to delete user info.")
-		bot.log.Error("Failed to delete student info", "error", err)
+	if err := bot.db.DeleteStudent(m.GuildID, userID); err != nil {
+		bot.log.Error("Failed to delete student", "guild_id", m.GuildID, "user_id", userID, "error", err)
+		replyMsg(bot.client, m, "Failed to delete the student's registration.")
 		return
 	}
-
-	// remove nickname
-	if err := bot.client.GuildMemberNickname(m.GuildID, user.ID, ""); err != nil {
-		replyMsg(bot.client, m, "Failed to remove user nick. You may have to remove role/nickname manually.")
-		bot.log.Error("Failed to remove user nick", "error", err)
+	if err := bot.db.CancelHelpRequest(m.GuildID, userID); err != nil && !errors.Is(err, database.ErrNoActiveRequest) {
+		bot.log.Error("Failed to cancel help request of unregistered student", "guild_id", m.GuildID, "user_id", userID, "error", err)
+	}
+	if err := bot.client.GuildMemberRoleRemove(m.GuildID, userID, studentRole); err != nil {
+		bot.log.Error("Failed to remove student role", "guild_id", m.GuildID, "user_id", userID, "error", err)
+		replyMsg(bot.client, m, "Registration deleted, but the Student role could not be removed. Remove it manually.")
 		return
 	}
-
-	// unassign role
-	// TODO: Get the student role from database, not cfg
-	if err := bot.client.GuildMemberRoleRemove(m.GuildID, user.ID, "bot.cfg.StudentRole"); err != nil {
-		replyMsg(bot.client, m, "Failed to remove user roles. You may have to remove role/nickname manually.")
-		bot.log.Error("Failed to remove user roles", "error", err)
+	if err := bot.client.GuildMemberNickname(m.GuildID, userID, ""); err != nil {
+		bot.log.Error("Failed to reset nickname", "guild_id", m.GuildID, "user_id", userID, "error", err)
+		replyMsg(bot.client, m, "Student unregistered, but their nickname could not be reset.")
 		return
 	}
-	replyMsg(bot.client, m, "User was unregistered.")
+	replyMsg(bot.client, m, fmt.Sprintf("<@%s> was unregistered.", userID))
 }
 
 func (bot *HelpBot) assistantCancelCommand(m *discordgo.InteractionCreate) {
