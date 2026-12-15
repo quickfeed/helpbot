@@ -1,38 +1,41 @@
 package database
 
 import (
-	"fmt"
+	"log/slog"
 
 	"github.com/Raytar/helpbot/models"
-	"github.com/sirupsen/logrus"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
 type Database struct {
 	conn *gorm.DB
-	log  *logrus.Logger
+	log  *slog.Logger
 }
 
-func OpenDatabase(path string, logger *logrus.Logger) (*Database, error) {
-	lgr, err := Zap()
-	if err != nil {
-		fmt.Println(err)
+func OpenDatabase(path string, logger *slog.Logger) (*Database, error) {
+	if logger == nil {
+		logger = slog.Default()
 	}
-	defer func() { _ = lgr.Sync() }()
+	logger = logger.With("component", "database")
 	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{
-		Logger:                 NewGORMLogger(lgr),
+		Logger:                 NewGORMLogger(logger),
 		SkipDefaultTransaction: false,
 	})
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-	db.AutoMigrate(
+	if err := db.AutoMigrate(
 		&models.Student{},
 		&models.Assistant{},
 		&models.HelpRequest{},
 		&models.Course{},
-	)
+	); err != nil {
+		if conn, connErr := db.DB(); connErr == nil {
+			_ = conn.Close()
+		}
+		return nil, err
+	}
 	return &Database{db, logger}, nil
 }
 

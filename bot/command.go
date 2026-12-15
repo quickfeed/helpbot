@@ -2,15 +2,22 @@ package helpbot
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/Raytar/helpbot/database"
 	"github.com/Raytar/helpbot/models"
 	"github.com/bwmarrin/discordgo"
 	qfpb "github.com/quickfeed/quickfeed/qf"
+	"gorm.io/gorm"
 )
+
+// quickFeedTimeout bounds QuickFeed calls made while handling a command.
+const quickFeedTimeout = 10 * time.Second
 
 type command func(m *discordgo.InteractionCreate)
 
@@ -64,8 +71,8 @@ length:             Returns the number of students waiting for help.
 list <num>:         Lists the next <num> students in the queue.
 next:               Removes and returns the first student from the queue.
 clear:              Clears the queue!
-unregister @mention Unregisters the mentioned user.
-cancel              Cancels your 'waiting' status.
+unregister @user:   Unregisters the mentioned student.
+cancel-waiting      Cancels your 'waiting' status.
 `+"```", true)
 
 func (bot *HelpBot) helpCommand(m *discordgo.InteractionCreate) {
@@ -93,14 +100,14 @@ func (bot *HelpBot) helpRequestCommand(m *discordgo.InteractionCreate, requestTy
 
 	err := bot.db.CreateHelpRequest(&req)
 	if err != nil {
-		bot.log.Errorln("helpRequest: failed to create new request:", err)
+		bot.log.Error("helpRequest: failed to create new request", "error", err)
 		replyMsg(bot.client, m, fmt.Sprintf("An error occurred while creating your request: %s", err.Error()))
 		return
 	}
 
 	pos, err := bot.db.GetQueuePosition(m.GuildID, m.Member.User.ID)
 	if err != nil {
-		bot.log.Errorln("helpRequest: failed to get pos in queue after creating request:", err)
+		bot.log.Error("helpRequest: failed to get pos in queue after creating request", "error", err)
 		replyMsg(bot.client, m, "An error occurred while creating your request.")
 		return
 	}
@@ -111,7 +118,7 @@ func (bot *HelpBot) helpRequestCommand(m *discordgo.InteractionCreate, requestTy
 func (bot *HelpBot) studentStatusCommand(m *discordgo.InteractionCreate) {
 	pos, err := bot.db.GetQueuePosition(m.GuildID, m.Member.User.ID)
 	if err != nil {
-		bot.log.Errorln("studentStatus: failed to get position in queue:", err)
+		bot.log.Error("studentStatus: failed to get position in queue", "error", err)
 		replyMsg(bot.client, m, "An error occurred.")
 		return
 	}
@@ -123,9 +130,13 @@ func (bot *HelpBot) studentStatusCommand(m *discordgo.InteractionCreate) {
 }
 
 func (bot *HelpBot) cancelRequestCommand(m *discordgo.InteractionCreate) {
-	if err := bot.db.CancelHelpRequest(m.GuildID, m.Member.User.ID); err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("No active request found: %s", err))
-	} else {
+	err := bot.db.CancelHelpRequest(m.GuildID, m.Member.User.ID)
+	switch {
+	case errors.Is(err, database.ErrNoActiveRequest):
+		replyMsg(bot.client, m, "You do not have an active help request.")
+	case err != nil:
+		replyMsg(bot.client, m, "An error occurred while cancelling your request.")
+	default:
 		replyMsg(bot.client, m, "Your request was cancelled.")
 	}
 }
@@ -133,7 +144,7 @@ func (bot *HelpBot) cancelRequestCommand(m *discordgo.InteractionCreate) {
 func (bot *HelpBot) nextRequestCommand(m *discordgo.InteractionCreate) {
 	request, err := bot.db.AssignNextRequest(m.Member.User.ID, m.GuildID)
 	if err != nil {
-		bot.log.Errorf("Failed to assign next request: %v by user: %s in guild: %s", err, m.Member.User.ID, m.GuildID)
+		bot.log.Error("Failed to assign next request", "error", err, "user_id", m.Member.User.ID, "guild_id", m.GuildID)
 		replyMsg(bot.client, m, fmt.Sprintf("Failed to assign next request: %s", err))
 		return
 	}
@@ -144,7 +155,7 @@ func (bot *HelpBot) nextRequestCommand(m *discordgo.InteractionCreate) {
 	}
 	student, err := bot.client.GuildMember(m.GuildID, request.StudentUserID)
 	if err != nil {
-		bot.log.Errorln("Failed to fetch user:", err)
+		bot.log.Error("Failed to fetch user", "error", err)
 		replyMsg(bot.client, m, "An unknown error occurred.")
 		return
 	}
@@ -197,7 +208,7 @@ func (bot *HelpBot) listCommand(m *discordgo.InteractionCreate) {
 	for i, req := range requests {
 		user, err := bot.client.GuildMember(m.GuildID, req.StudentUserID)
 		if err != nil {
-			bot.log.Errorln("Failed to obtain user info:", err)
+			bot.log.Error("Failed to obtain user info", "error", err)
 			replyMsg(bot.client, m, "An error occurred while sending the message")
 			return
 		}
@@ -220,7 +231,7 @@ func (bot *HelpBot) clearCommand(m *discordgo.InteractionCreate) {
 
 	// TODO: send a message to each student whose request was cleared.
 	if err := bot.db.ClearHelpRequests(m.Member.User.ID, m.GuildID); err != nil {
-		bot.log.Errorln("Failed to clear queue:", err)
+		bot.log.Error("Failed to clear queue", "error", err)
 		replyMsg(bot.client, m, "Clear failed due to an error.")
 		return
 	}
@@ -229,11 +240,17 @@ func (bot *HelpBot) clearCommand(m *discordgo.InteractionCreate) {
 }
 
 func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
+	// The QuickFeed lookup can outlast Discord's 3-second response deadline.
+	if !deferReply(bot.client, m) {
+		return
+	}
+	reply := func(msg string) { editReply(bot.client, m, msg) }
+
 	// Check if course is configured
 	course, err := bot.db.GetCourse(&models.Course{GuildID: m.GuildID})
 	if err != nil {
-		bot.log.Errorln("Failed to get course:", err)
-		replyMsg(bot.client, m, "An unknown error occurred.")
+		bot.log.Error("Failed to get course", "error", err)
+		reply("An unknown error occurred.")
 		return
 	}
 
@@ -241,31 +258,31 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	studentRole := bot.GetRole(m.GuildID, RoleStudent)
 	if len(studentRole) == 0 {
 		fmt.Printf("Failed to find student role for register command. Message: %+v Data: %+v\n", m.Message, m.Data)
-		replyMsg(bot.client, m, "Failed to find student role.")
+		reply("Failed to find student role.")
 		return
 	}
 
 	if len(m.ApplicationCommandData().Options) == 0 {
 		fmt.Printf("No github login provided for register command. Message: %+v Data: %+v\n", m.Message, m.Data)
-		replyMsg(bot.client, m, "You must include your github username in the command.")
+		reply("You must include your github username in the command.")
 		return
 	}
 	githubLogin, ok := m.ApplicationCommandData().Options[0].Value.(string)
 	if !ok {
 		fmt.Printf("Failed to parse github login for register command. Message: %+v Data: %+v\n", m.Message, m.Data)
-		replyMsg(bot.client, m, "You must include your github username in the command.")
+		reply("You must include your github username in the command.")
 		return
 	}
 
 	student, err := bot.db.GetStudent(&models.Student{UserID: m.Member.User.ID, GithubLogin: githubLogin})
 	if err != nil {
-		bot.log.Errorln("Failed to check for existing user:", err)
-		replyMsg(bot.client, m, "An unknown error occurred.")
+		bot.log.Error("Failed to check for existing user", "error", err)
+		reply("An unknown error occurred.")
 		return
 	}
 
 	if student != nil {
-		replyMsg(bot.client, m, "That github login has already been used to register! If you believe that this is a mistake, please contact a teaching assistant.")
+		reply("That github login has already been used to register! If you believe that this is a mistake, please contact a teaching assistant.")
 		return
 	}
 
@@ -275,15 +292,15 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	}
 
 	// TODO: query autograder for real name, using github login for now
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), quickFeedTimeout)
 	defer cancel()
 	req := &qfpb.EnrollmentRequest{
 		FetchMode: &qfpb.EnrollmentRequest_CourseID{CourseID: uint64(course.CourseID)},
 	}
-	enrollments, err := bot.qf.qf.GetEnrollments(ctx, connect.NewRequest(req))
+	enrollments, err := bot.qf.client.GetEnrollments(ctx, connect.NewRequest(req))
 	if err != nil {
-		bot.log.Errorln("Failed to get info from QuickFeed:", err)
-		replyMsg(bot.client, m, "Failed to communicate with QuickFeed")
+		bot.log.Error("Failed to get info from QuickFeed", "error", err)
+		reply("Failed to communicate with QuickFeed")
 		return
 	}
 
@@ -296,7 +313,7 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	}
 
 	if enrollment.GetUser() == nil {
-		replyMsg(bot.client, m, "Failed to find your enrollment in the course")
+		reply("Failed to find your enrollment in the course")
 		return
 	}
 
@@ -308,12 +325,12 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	switch enrollment.GetStatus() {
 	case qfpb.Enrollment_STUDENT:
 		if err := bot.db.CreateStudent(&newStudent); err != nil {
-			replyMsg(bot.client, m, "An uknown error occurred.")
+			reply("An unknown error occurred.")
 			return
 		}
 		if err := bot.client.GuildMemberRoleAdd(m.GuildID, newStudent.UserID, studentRole); err != nil {
-			bot.log.Errorln("Failed to add student role:", err)
-			replyMsg(bot.client, m, "Failed to give you the student role.")
+			bot.log.Error("Failed to add student role", "error", err)
+			reply("Failed to give you the student role.")
 			return
 		}
 	case qfpb.Enrollment_TEACHER:
@@ -321,66 +338,74 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 			UserID:  newStudent.UserID,
 			GuildID: m.GuildID,
 		}); err != nil {
-			bot.log.Errorln("Failed to create assistant:", err)
-			replyMsg(bot.client, m, "Failed to create assistant.")
+			bot.log.Error("Failed to create assistant", "error", err)
+			reply("Failed to create assistant.")
+			return
 		}
 		if err := bot.client.GuildMemberRoleAdd(m.GuildID, newStudent.UserID, bot.GetRole(m.GuildID, RoleAssistant)); err != nil {
-			bot.log.Errorln("Failed to add assistant role:", err)
-			replyMsg(bot.client, m, "Failed to give you the assistant role.")
+			bot.log.Error("Failed to add assistant role", "error", err)
+			reply("Failed to give you the assistant role.")
 			return
 		}
 	default: // pending or none (not enrolled)
-		bot.log.Errorf("User is not enrolled in the course: (%s, %s)", newStudent.UserID, newStudent.GithubLogin)
-		replyMsg(bot.client, m, "You are not enrolled in the course.")
+		bot.log.Error("User is not enrolled in the course", "user_id", newStudent.UserID, "github_login", newStudent.GithubLogin)
+		reply("You are not enrolled in the course.")
 		return
 	}
 
 	if err := bot.client.GuildMemberNickname(m.GuildID, newStudent.UserID, newStudent.Name); err != nil {
-		bot.log.Errorln("Failed to set nick:", err)
-		replyMsg(bot.client, m, "Failed to set your nickname.")
+		bot.log.Error("Failed to set nick", "error", err)
+		reply("Failed to set your nickname.")
 		return
 	}
 
-	replyMsg(bot.client, m, "Authentication was successful! You should now have more access to the server. Type /help to see available commands")
+	reply("Authentication was successful! You should now have more access to the server. Type /help to see available commands")
 }
 
+// unregisterCommand lets an assistant remove a student's registration,
+// queued request, Student role and nickname.
 func (bot *HelpBot) unregisterCommand(m *discordgo.InteractionCreate) {
-	if m.Member == nil {
-		replyMsg(bot.client, m, "You must be a member of the server to use this command.")
+	option := commandOptions(m)["user"]
+	if option == nil || option.Type != discordgo.ApplicationCommandOptionUser {
+		replyMsg(bot.client, m, "Mention the student to unregister.")
+		return
+	}
+	userID := option.UserValue(nil).ID
+	studentRole := bot.GetRole(m.GuildID, RoleStudent)
+	if studentRole == "" {
+		replyMsg(bot.client, m, "The Student role is missing. Ask an administrator to run /configure again.")
 		return
 	}
 
-	user := m.Member.User
-
-	// permanent deletion from db
-	err := bot.db.DeleteStudent(&models.Student{UserID: user.ID})
-	if err != nil {
-		replyMsg(bot.client, m, "Failed to delete user info.")
-		bot.log.Errorln("Failed to delete student info:", err)
+	if err := bot.db.DeleteStudent(m.GuildID, userID); err != nil {
+		bot.log.Error("Failed to delete student", "guild_id", m.GuildID, "user_id", userID, "error", err)
+		replyMsg(bot.client, m, "Failed to delete the student's registration.")
 		return
 	}
-
-	// remove nickname
-	if err := bot.client.GuildMemberNickname(m.GuildID, user.ID, ""); err != nil {
-		replyMsg(bot.client, m, "Failed to remove user nick. You may have to remove role/nickname manually.")
-		bot.log.Errorln("Failed to remove user nick:", err)
+	if err := bot.db.CancelHelpRequest(m.GuildID, userID); err != nil && !errors.Is(err, database.ErrNoActiveRequest) {
+		bot.log.Error("Failed to cancel help request of unregistered student", "guild_id", m.GuildID, "user_id", userID, "error", err)
+	}
+	if err := bot.client.GuildMemberRoleRemove(m.GuildID, userID, studentRole); err != nil {
+		bot.log.Error("Failed to remove student role", "guild_id", m.GuildID, "user_id", userID, "error", err)
+		replyMsg(bot.client, m, "Registration deleted, but the Student role could not be removed. Remove it manually.")
 		return
 	}
-
-	// unassign role
-	// TODO: Get the student role from database, not cfg
-	if err := bot.client.GuildMemberRoleRemove(m.GuildID, user.ID, "bot.cfg.StudentRole"); err != nil {
-		replyMsg(bot.client, m, "Failed to remove user roles. You may have to remove role/nickname manually.")
-		bot.log.Errorln("Failed to remove user roles:", err)
+	if err := bot.client.GuildMemberNickname(m.GuildID, userID, ""); err != nil {
+		bot.log.Error("Failed to reset nickname", "guild_id", m.GuildID, "user_id", userID, "error", err)
+		replyMsg(bot.client, m, "Student unregistered, but their nickname could not be reset.")
 		return
 	}
-	replyMsg(bot.client, m, "User was unregistered.")
+	replyMsg(bot.client, m, fmt.Sprintf("<@%s> was unregistered.", userID))
 }
 
 func (bot *HelpBot) assistantCancelCommand(m *discordgo.InteractionCreate) {
-	err := bot.db.CancelWaitingAssistant(m.Member.User.ID)
+	err := bot.db.CancelWaitingAssistant(m.GuildID, m.Member.User.ID)
+	if errors.Is(err, database.ErrNotWaiting) {
+		replyMsg(bot.client, m, "You were not marked as waiting, so no action was taken.")
+		return
+	}
 	if err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("Failed to cancel waiting status: %v", err))
+		replyMsg(bot.client, m, "An error occurred while removing your waiting status.")
 		return
 	}
 	replyMsg(bot.client, m, "Your waiting status was removed (you will have to use /next again to get the next student)")
@@ -400,37 +425,62 @@ func (bot *HelpBot) hasRole(f func(*discordgo.InteractionCreate), roles ...strin
 }
 
 func (bot *HelpBot) configureCommand(m *discordgo.InteractionCreate) {
-	if m.Data.Type() != discordgo.InteractionApplicationCommand {
-		bot.log.Errorln("Received non-application command interaction")
+	if m.GuildID == "" || m.Member == nil || m.Member.Permissions&(discordgo.PermissionManageGuild|discordgo.PermissionAdministrator) == 0 {
+		replyMsg(bot.client, m, "You need Manage Server permission to configure a course.")
 		return
 	}
-
-	data := m.ApplicationCommandData()
-
-	if len(data.Options) == 0 || data.Options[0].Value == nil {
-		replyMsg(bot.client, m, "Please provide a course name")
+	option := commandOptions(m)["course"]
+	if option == nil || option.Type != discordgo.ApplicationCommandOptionString {
+		replyMsg(bot.client, m, "Select a QuickFeed course or provide its numeric ID.")
 		return
 	}
-	course, err := bot.db.GetCourse(&models.Course{Name: data.Options[0].Value.(string)})
+	value, ok := option.Value.(string)
+	courseID, err := strconv.ParseInt(value, 10, 64)
+	if !ok || err != nil || courseID <= 0 {
+		replyMsg(bot.client, m, "Provide a valid numeric QuickFeed course ID.")
+		return
+	}
+	if !deferReply(bot.client, m) {
+		return
+	}
+	reply := func(msg string) { editReply(bot.client, m, msg) }
+	bot.setupMu.Lock()
+	defer bot.setupMu.Unlock()
+	course, err := bot.db.GetCourse(&models.Course{CourseID: courseID})
 	if err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("Failed to get course: %v", err))
+		reply("That QuickFeed course was not found.")
 		return
 	}
-
-	if course.GuildID != "" {
-		replyMsg(bot.client, m, "This course is already configured for another server.")
+	if course.GuildID != "" && course.GuildID != m.GuildID {
+		reply("This course is already configured for another server.")
 		return
 	}
-
+	current, err := bot.db.GetCourse(&models.Course{GuildID: m.GuildID})
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		reply("Failed to check server configuration.")
+		return
+	}
+	if current != nil && current.CourseID != courseID {
+		reply("This server is already configured for another course.")
+		return
+	}
 	course.GuildID = m.GuildID
 	if err := bot.db.UpdateCourse(course); err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("Failed to update course: %v", err))
+		reply("Failed to save server configuration.")
 		return
 	}
+	if err := bot.initServerLocked(bot.client, m.GuildID); err != nil {
+		bot.log.Error("Failed to configure server", "guild_id", m.GuildID, "error", err)
+		reply("Course saved, but server setup failed. Check the bot's permissions and run /configure again.")
+		return
+	}
+	reply(fmt.Sprintf("Server was configured for course %s", course.Name))
+}
 
-	if err = bot.initServer(bot.client, m.GuildID); err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("Failed to configure server: %v", err))
-		return
+func commandOptions(m *discordgo.InteractionCreate) map[string]*discordgo.ApplicationCommandInteractionDataOption {
+	options := make(map[string]*discordgo.ApplicationCommandInteractionDataOption)
+	for _, option := range m.ApplicationCommandData().Options {
+		options[option.Name] = option
 	}
-	replyMsg(bot.client, m, fmt.Sprintf("Server was configured for course %s", course.Name))
+	return options
 }

@@ -1,0 +1,6 @@
+{
+  "token": "<discord bot token>",
+  "database": "helpbot.db",
+  "app_id": "<discord application ID>",
+  "auth_token": "<QuickFeed authorization token>"
+}

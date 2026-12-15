@@ -2,22 +2,25 @@ package helpbot
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/Raytar/helpbot/database"
 	"github.com/Raytar/helpbot/models"
 	"github.com/bwmarrin/discordgo"
 	qfpb "github.com/quickfeed/quickfeed/qf"
-	"github.com/sirupsen/logrus"
 )
 
 type Config struct {
-	Token     string `json:"token"`
-	DBPath    string `json:"database"`
-	AppID     string `json:"app_id"`
-	GHToken   string `json:"auth_token"`
-	QuickFeed bool   `json:"quickfeed"`
+	Token              string `json:"token"`
+	DBPath             string `json:"database"`
+	AppID              string `json:"app_id"`
+	QuickFeedAuthToken string `json:"auth_token"`
+	QuickFeed          bool   `json:"quickfeed"`
 }
 
 type HelpBot struct {
@@ -25,17 +28,22 @@ type HelpBot struct {
 	client  *discordgo.Session
 	db      *database.Database
 	qf      *QuickFeed
-	log     *logrus.Logger
+	log     *slog.Logger
 	courses []*qfpb.Course
 
 	// role mappings
-	roles map[string]map[string]string
+	rolesMu sync.RWMutex
+	roles   map[string]map[string]string
+	setupMu sync.Mutex
 
 	// command mappings. key is the command name, value is the function to call
 	commands commandMap
 }
 
 func (bot *HelpBot) Connect(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if bot.client == nil {
 		return fmt.Errorf("Discord client is not initialized")
 	}
@@ -43,17 +51,14 @@ func (bot *HelpBot) Connect(ctx context.Context) error {
 }
 
 func (bot *HelpBot) Disconnect() error {
-	return bot.client.Close()
+	return errors.Join(bot.client.Close(), bot.db.Close())
 }
 
 func GetCommands(course *models.Course) []*discordgo.ApplicationCommand {
-	courseChoices := []*discordgo.ApplicationCommandOptionChoice{
-		{
-			Name:  fmt.Sprintf("%s %d", course.Name, course.Year),
-			Value: fmt.Sprintf("%d", course.CourseID),
-		},
-	}
-
+	courseChoices := []*discordgo.ApplicationCommandOptionChoice{{
+		Name:  fmt.Sprintf("%s %d", course.Name, course.Year),
+		Value: fmt.Sprintf("%d", course.CourseID),
+	}}
 	return []*discordgo.ApplicationCommand{
 		{
 			Name:        "register",
@@ -81,15 +86,14 @@ func GetCommands(course *models.Course) []*discordgo.ApplicationCommand {
 		},
 		{
 			Name:                     "unregister",
-			Description:              "Unregister from a course.",
-			DefaultMemberPermissions: &permStudent,
+			Description:              "Unregister a student from this server.",
+			DefaultMemberPermissions: &permAssistant,
 			Options: []*discordgo.ApplicationCommandOption{
 				{
-					Name:        "course",
-					Type:        discordgo.ApplicationCommandOptionString,
-					Description: "the course you want to unregister from.",
+					Name:        "user",
+					Type:        discordgo.ApplicationCommandOptionUser,
+					Description: "the student to unregister.",
 					Required:    true,
-					Choices:     courseChoices,
 				},
 			},
 		},
@@ -116,7 +120,7 @@ func GetCommands(course *models.Course) []*discordgo.ApplicationCommand {
 		{
 			Name:                     "list",
 			DefaultMemberPermissions: &permAssistant,
-			Description:              "List <number> of students in the queue. If no number is given, all students in the queue are listed. ",
+			Description:              "List waiting students (default: 10).",
 			Options: []*discordgo.ApplicationCommandOption{
 				{
 					Name:        "number",
@@ -125,6 +129,16 @@ func GetCommands(course *models.Course) []*discordgo.ApplicationCommand {
 					Required:    false,
 				},
 			},
+		},
+		{
+			Name:                     "length",
+			Description:              "Show the number of waiting students.",
+			DefaultMemberPermissions: &permAssistant,
+		},
+		{
+			Name:                     "cancel-waiting",
+			Description:              "Stop waiting for a new help request.",
+			DefaultMemberPermissions: &permAssistant,
 		},
 		{
 			Name:                     "next",
@@ -145,7 +159,7 @@ func GetCommands(course *models.Course) []*discordgo.ApplicationCommand {
 			},
 		},
 		{
-			Name:                     "config",
+			Name:                     "configure",
 			Description:              "Configure this server with a course.",
 			DefaultMemberPermissions: &permAdmin,
 			Options: []*discordgo.ApplicationCommandOption{
@@ -192,7 +206,10 @@ var (
 	permAdmin int64 = discordgo.PermissionManageGuild
 )
 
-func New(cfg Config, log *logrus.Logger, qf *QuickFeed) (bot *HelpBot, err error) {
+func New(cfg Config, log *slog.Logger, qf *QuickFeed) (bot *HelpBot, err error) {
+	if log == nil {
+		log = slog.Default()
+	}
 	bot = &HelpBot{cfg: cfg, log: log, qf: qf, roles: make(map[string]map[string]string)}
 
 	if bot.client, err = discordgo.New("Bot " + cfg.Token); err != nil {
@@ -203,11 +220,15 @@ func New(cfg Config, log *logrus.Logger, qf *QuickFeed) (bot *HelpBot, err error
 		return nil, err
 	}
 
-	if courses, err := bot.qf.qf.GetCourses(context.Background(), &connect.Request[qfpb.Void]{}); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if courses, err := bot.qf.client.GetCourses(ctx, &connect.Request[qfpb.Void]{}); err != nil {
+		_ = bot.db.Close()
 		return nil, err
 	} else {
 		// Update the list of courses in the database
 		if err := bot.db.UpdateCourses(courses.Msg.GetCourses()); err != nil {
+			_ = bot.db.Close()
 			return nil, err
 		}
 		bot.courses = courses.Msg.GetCourses()
@@ -215,7 +236,7 @@ func New(cfg Config, log *logrus.Logger, qf *QuickFeed) (bot *HelpBot, err error
 
 	bot.client.AddHandler(func(s *discordgo.Session, h *discordgo.Ready) {
 		if err := s.UpdateGameStatus(0, "Type '/' in chat to see available commands"); err != nil {
-			log.Errorln("Failed to update status:", err)
+			log.Error("Failed to update status", "error", err)
 		}
 	})
 

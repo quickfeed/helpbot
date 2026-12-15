@@ -2,9 +2,9 @@ package helpbot
 
 import (
 	"fmt"
+	"log/slog"
 
 	"github.com/bwmarrin/discordgo"
-	log "github.com/sirupsen/logrus"
 )
 
 // replyMsg replies to an interaction with a message.
@@ -18,7 +18,7 @@ func replyMsg(s *discordgo.Session, m *discordgo.InteractionCreate, msg string) 
 		},
 	})
 	if err != nil {
-		log.Errorln("Failed to get user:", err)
+		slog.Error("Failed to get user", "error", err)
 		return false
 	}
 	return true
@@ -26,7 +26,7 @@ func replyMsg(s *discordgo.Session, m *discordgo.InteractionCreate, msg string) 
 
 func replyModal(s *discordgo.Session, m *discordgo.InteractionCreate, resp *discordgo.InteractionResponse) bool {
 	if err := s.InteractionRespond(m.Interaction, resp); err != nil {
-		log.Errorln("Failed to get user:", err)
+		slog.Error("Failed to get user", "error", err)
 		return false
 	}
 	return true
@@ -36,7 +36,7 @@ func replyModal(s *discordgo.Session, m *discordgo.InteractionCreate, resp *disc
 func sendMsg(s *discordgo.Session, u *discordgo.User, msg string) bool {
 	channel, err := s.UserChannelCreate(u.ID)
 	if err != nil {
-		log.Errorln("Failed to create private channel:", err)
+		slog.Error("Failed to create private channel", "error", err)
 		return false
 	}
 	s.ChannelMessageSend(channel.ID, msg)
@@ -50,4 +50,22 @@ func getMentionAndNick(gm *discordgo.Member) string {
 		name = gm.Nick
 	}
 	return fmt.Sprintf("%s (%s)", gm.Mention(), name)
+}
+
+// deferReply acknowledges a slow command before Discord's response deadline.
+func deferReply(s *discordgo.Session, m *discordgo.InteractionCreate) bool {
+	if err := s.InteractionRespond(m.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Flags: discordgo.MessageFlagsEphemeral},
+	}); err != nil {
+		slog.Error("Failed to acknowledge interaction", "error", err)
+		return false
+	}
+	return true
+}
+
+func editReply(s *discordgo.Session, m *discordgo.InteractionCreate, msg string) {
+	if _, err := s.InteractionResponseEdit(m.Interaction, &discordgo.WebhookEdit{Content: &msg}); err != nil {
+		slog.Error("Failed to update interaction response", "error", err)
+	}
 }

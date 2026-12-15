@@ -3,69 +3,60 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"github.com/Raytar/helpbot"
-	"github.com/sirupsen/logrus"
+	"github.com/Raytar/helpbot/bot"
 )
 
 const (
 	botName = "helpbot"
 )
 
-var log = &logrus.Logger{
-	Out:       os.Stderr,
-	Formatter: new(logrus.TextFormatter),
-	Hooks:     make(logrus.LevelHooks),
-	Level:     logrus.InfoLevel,
-}
+var log = slog.New(slog.NewTextHandler(os.Stderr, nil)).With("service", botName)
 
 func main() {
+	slog.SetDefault(log)
+	if err := run(); err != nil {
+		log.Error("Helpbot stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() (err error) {
 	var cfgFile string
 	flag.StringVar(&cfgFile, "config", "config.json", "Path to configuration file")
 	flag.Parse()
-
 	config, err := loadConfig(cfgFile)
 	if err != nil {
-		log.Fatalf("Failed to load config: %v", err)
+		return err
 	}
-
-	if config.GHToken == "" {
-		log.Fatalln("QUICKFEED_AUTH_TOKEN is not set")
+	if config.QuickFeedAuthToken == "" {
+		return errors.New("auth_token is missing from the JSON configuration")
 	}
-	qf, err := helpbot.NewQuickFeed(config.GHToken)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	qf, err := helpbot.NewQuickFeed(config.QuickFeedAuthToken)
 	if err != nil {
-		log.Fatalln("Failed to init autograder:", err)
+		return err
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
 	bot, err := helpbot.New(*config, log, qf)
 	if err != nil {
-		log.Fatalf("Failed to initialize bot: %v with config %v", err, config)
+		return err
 	}
-	err = bot.Connect(ctx)
-	if err != nil {
-		log.Errorf("Failed to connect: %v", err)
-		return
-	}
+	defer func() { err = errors.Join(err, bot.Disconnect()) }()
 
-	// run until interrupted
-	c := make(chan os.Signal, 1)
-	signal.Notify(c, syscall.SIGINT, syscall.SIGTERM, os.Interrupt)
-	<-c
-	// cleanup
-	log.Info("Shutting down bot...")
-	if err := bot.Disconnect(); err != nil {
-		log.Errorln("Failed to disconnect bot:", err)
-	} else {
-		log.Info("Bot disconnected successfully.")
+	if err := bot.Connect(ctx); err != nil {
+		return fmt.Errorf("connect to Discord: %w", err)
 	}
+	<-ctx.Done()
+	log.Info("Shutting down bot")
+	return nil
 }
 
 func loadConfig(cfgFile string) (config *helpbot.Config, err error) {

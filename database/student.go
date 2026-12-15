@@ -5,13 +5,17 @@ import (
 	"gorm.io/gorm"
 )
 
-func (db *Database) DeleteStudent(student *models.Student) error {
-	return db.conn.Delete(student).Error
+// DeleteStudent permanently removes the student's registration in the guild.
+// Deleting a student who is not registered is not an error.
+func (db *Database) DeleteStudent(guildID, userID string) error {
+	return db.conn.Unscoped().
+		Where("user_id = ? AND guild_id = ?", userID, guildID).
+		Delete(&models.Student{}).Error
 }
 
 func (db *Database) CreateStudent(student *models.Student) error {
 	if err := db.conn.Create(student).Error; err != nil {
-		db.log.Errorln("Failed to create student:", err)
+		db.log.Error("Failed to create student", "error", err)
 		return err
 	}
 	return nil
@@ -19,7 +23,7 @@ func (db *Database) CreateStudent(student *models.Student) error {
 
 func (db *Database) GetStudent(s *models.Student) (student *models.Student, err error) {
 	if err := db.conn.Model(student).Where("user_id = ? AND github_login = ?", s.UserID, s.GithubLogin).First(&student).Error; err != nil {
-		db.log.Errorln("Failed to get student from DB:", err)
+		db.log.Error("Failed to get student from DB", "error", err)
 		if err == gorm.ErrRecordNotFound {
 			return nil, nil
 		}
