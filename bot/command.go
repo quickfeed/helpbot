@@ -15,6 +15,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// quickFeedTimeout bounds QuickFeed calls made while handling a command.
+const quickFeedTimeout = 10 * time.Second
+
 type command func(m *discordgo.InteractionCreate)
 
 type commandMap map[string]command
@@ -232,11 +235,17 @@ func (bot *HelpBot) clearCommand(m *discordgo.InteractionCreate) {
 }
 
 func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
+	// The QuickFeed lookup can outlast Discord's 3-second response deadline.
+	if !deferReply(bot.client, m) {
+		return
+	}
+	reply := func(msg string) { editReply(bot.client, m, msg) }
+
 	// Check if course is configured
 	course, err := bot.db.GetCourse(&models.Course{GuildID: m.GuildID})
 	if err != nil {
 		bot.log.Error("Failed to get course", "error", err)
-		replyMsg(bot.client, m, "An unknown error occurred.")
+		reply("An unknown error occurred.")
 		return
 	}
 
@@ -244,31 +253,31 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	studentRole := bot.GetRole(m.GuildID, RoleStudent)
 	if len(studentRole) == 0 {
 		fmt.Printf("Failed to find student role for register command. Message: %+v Data: %+v\n", m.Message, m.Data)
-		replyMsg(bot.client, m, "Failed to find student role.")
+		reply("Failed to find student role.")
 		return
 	}
 
 	if len(m.ApplicationCommandData().Options) == 0 {
 		fmt.Printf("No github login provided for register command. Message: %+v Data: %+v\n", m.Message, m.Data)
-		replyMsg(bot.client, m, "You must include your github username in the command.")
+		reply("You must include your github username in the command.")
 		return
 	}
 	githubLogin, ok := m.ApplicationCommandData().Options[0].Value.(string)
 	if !ok {
 		fmt.Printf("Failed to parse github login for register command. Message: %+v Data: %+v\n", m.Message, m.Data)
-		replyMsg(bot.client, m, "You must include your github username in the command.")
+		reply("You must include your github username in the command.")
 		return
 	}
 
 	student, err := bot.db.GetStudent(&models.Student{UserID: m.Member.User.ID, GithubLogin: githubLogin})
 	if err != nil {
 		bot.log.Error("Failed to check for existing user", "error", err)
-		replyMsg(bot.client, m, "An unknown error occurred.")
+		reply("An unknown error occurred.")
 		return
 	}
 
 	if student != nil {
-		replyMsg(bot.client, m, "That github login has already been used to register! If you believe that this is a mistake, please contact a teaching assistant.")
+		reply("That github login has already been used to register! If you believe that this is a mistake, please contact a teaching assistant.")
 		return
 	}
 
@@ -278,7 +287,7 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	}
 
 	// TODO: query autograder for real name, using github login for now
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), quickFeedTimeout)
 	defer cancel()
 	req := &qfpb.EnrollmentRequest{
 		FetchMode: &qfpb.EnrollmentRequest_CourseID{CourseID: uint64(course.CourseID)},
@@ -286,7 +295,7 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	enrollments, err := bot.qf.client.GetEnrollments(ctx, connect.NewRequest(req))
 	if err != nil {
 		bot.log.Error("Failed to get info from QuickFeed", "error", err)
-		replyMsg(bot.client, m, "Failed to communicate with QuickFeed")
+		reply("Failed to communicate with QuickFeed")
 		return
 	}
 
@@ -299,7 +308,7 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	}
 
 	if enrollment.GetUser() == nil {
-		replyMsg(bot.client, m, "Failed to find your enrollment in the course")
+		reply("Failed to find your enrollment in the course")
 		return
 	}
 
@@ -311,12 +320,12 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 	switch enrollment.GetStatus() {
 	case qfpb.Enrollment_STUDENT:
 		if err := bot.db.CreateStudent(&newStudent); err != nil {
-			replyMsg(bot.client, m, "An uknown error occurred.")
+			reply("An unknown error occurred.")
 			return
 		}
 		if err := bot.client.GuildMemberRoleAdd(m.GuildID, newStudent.UserID, studentRole); err != nil {
 			bot.log.Error("Failed to add student role", "error", err)
-			replyMsg(bot.client, m, "Failed to give you the student role.")
+			reply("Failed to give you the student role.")
 			return
 		}
 	case qfpb.Enrollment_TEACHER:
@@ -325,26 +334,27 @@ func (bot *HelpBot) registerCommand(m *discordgo.InteractionCreate) {
 			GuildID: m.GuildID,
 		}); err != nil {
 			bot.log.Error("Failed to create assistant", "error", err)
-			replyMsg(bot.client, m, "Failed to create assistant.")
+			reply("Failed to create assistant.")
+			return
 		}
 		if err := bot.client.GuildMemberRoleAdd(m.GuildID, newStudent.UserID, bot.GetRole(m.GuildID, RoleAssistant)); err != nil {
 			bot.log.Error("Failed to add assistant role", "error", err)
-			replyMsg(bot.client, m, "Failed to give you the assistant role.")
+			reply("Failed to give you the assistant role.")
 			return
 		}
 	default: // pending or none (not enrolled)
 		bot.log.Error("User is not enrolled in the course", "user_id", newStudent.UserID, "github_login", newStudent.GithubLogin)
-		replyMsg(bot.client, m, "You are not enrolled in the course.")
+		reply("You are not enrolled in the course.")
 		return
 	}
 
 	if err := bot.client.GuildMemberNickname(m.GuildID, newStudent.UserID, newStudent.Name); err != nil {
 		bot.log.Error("Failed to set nick", "error", err)
-		replyMsg(bot.client, m, "Failed to set your nickname.")
+		reply("Failed to set your nickname.")
 		return
 	}
 
-	replyMsg(bot.client, m, "Authentication was successful! You should now have more access to the server. Type /help to see available commands")
+	reply("Authentication was successful! You should now have more access to the server. Type /help to see available commands")
 }
 
 func (bot *HelpBot) unregisterCommand(m *discordgo.InteractionCreate) {
