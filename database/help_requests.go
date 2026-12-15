@@ -34,17 +34,27 @@ func (db *Database) GetWaitingRequests(guildID string, num int) (requests []*mod
 	return
 }
 
+// ErrNoActiveRequest is returned when a student has no waiting help request.
+var ErrNoActiveRequest = errors.New("no active help request")
+
+// CancelHelpRequest cancels the student's waiting request in the guild,
+// leaving completed requests unchanged.
 func (db *Database) CancelHelpRequest(guildID, studentID string) error {
-	if err := db.conn.Model(&models.HelpRequest{}).Where("student_user_id = ? and guild_id = ?", studentID, guildID).Updates(map[string]interface{}{
-		"done":    true,
-		"reason":  "userCancel",
-		"done_at": time.Now(),
-	}).Error; err != nil && errors.Is(err, gorm.ErrRecordNotFound) {
-		return fmt.Errorf("you do not have an active help request")
-	} else if err != nil {
-		return fmt.Errorf("an unknown error occurred when attempting to cancel your help request")
+	result := db.conn.Model(&models.HelpRequest{}).
+		Where("student_user_id = ? AND guild_id = ? AND done = ?", studentID, guildID, false).
+		Updates(map[string]any{
+			"done":    true,
+			"reason":  "userCancel",
+			"done_at": time.Now(),
+		})
+	if result.Error != nil {
+		db.log.Error("Failed to cancel help request", "error", result.Error)
+		return result.Error
 	}
-	db.log.Info("Canceled help request", "student_id", studentID)
+	if result.RowsAffected == 0 {
+		return ErrNoActiveRequest
+	}
+	db.log.Info("Canceled help request", "student_id", studentID, "guild_id", guildID)
 	return nil
 }
 

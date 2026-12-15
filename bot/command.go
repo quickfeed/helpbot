@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/Raytar/helpbot/database"
 	"github.com/Raytar/helpbot/models"
 	"github.com/bwmarrin/discordgo"
 	qfpb "github.com/quickfeed/quickfeed/qf"
@@ -129,9 +130,13 @@ func (bot *HelpBot) studentStatusCommand(m *discordgo.InteractionCreate) {
 }
 
 func (bot *HelpBot) cancelRequestCommand(m *discordgo.InteractionCreate) {
-	if err := bot.db.CancelHelpRequest(m.GuildID, m.Member.User.ID); err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("No active request found: %s", err))
-	} else {
+	err := bot.db.CancelHelpRequest(m.GuildID, m.Member.User.ID)
+	switch {
+	case errors.Is(err, database.ErrNoActiveRequest):
+		replyMsg(bot.client, m, "You do not have an active help request.")
+	case err != nil:
+		replyMsg(bot.client, m, "An error occurred while cancelling your request.")
+	default:
 		replyMsg(bot.client, m, "Your request was cancelled.")
 	}
 }
