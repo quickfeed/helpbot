@@ -396,9 +396,13 @@ func (bot *HelpBot) unregisterCommand(m *discordgo.InteractionCreate) {
 }
 
 func (bot *HelpBot) assistantCancelCommand(m *discordgo.InteractionCreate) {
-	err := bot.db.CancelWaitingAssistant(m.Member.User.ID)
+	err := bot.db.CancelWaitingAssistant(m.GuildID, m.Member.User.ID)
+	if errors.Is(err, database.ErrNotWaiting) {
+		replyMsg(bot.client, m, "You were not marked as waiting, so no action was taken.")
+		return
+	}
 	if err != nil {
-		replyMsg(bot.client, m, fmt.Sprintf("Failed to cancel waiting status: %v", err))
+		replyMsg(bot.client, m, "An error occurred while removing your waiting status.")
 		return
 	}
 	replyMsg(bot.client, m, "Your waiting status was removed (you will have to use /next again to get the next student)")
